@@ -36,7 +36,7 @@ export function DatasetProvider({ children }) {
         setDatasets(list);
         // A saved selection that no longer exists (e.g. dataset_c folder removed) falls back.
         if (list.length > 0 && !list.some((d) => d.id === getActiveDataset())) {
-          const fallback = list.find((d) => d.id === DEFAULT_DATASET) || list[0];
+          const fallback = list.find((d) => d.id === DEFAULT_DATASET) || list.find((d) => d.id === 'baseline') || list[0];
           setDatasetId(fallback.id);
         }
       })
