@@ -38,11 +38,14 @@ logger = logging.getLogger(__name__)
 # Dataset ids exposed through the ``dataset`` query parameter.
 DEFAULT_DATASET_ID = "baseline"
 DATASET_C_ID = "dataset_c"
+UNIFIED_ID = "unified"
 
 # Baseline is read through the loader's default layout (data/processed/core, .../events).
 BASELINE_GT_DIR = Path("data/processed/gt")
 # Normalized Dataset C is a flat folder of <Table>.parquet files, loaded via fixture_dir.
 DATASET_C_DIR = Path("data/normalized/dataset_c")
+# Normalized Unified corpus merges Baseline and Dataset C into flat <Table>.parquet files.
+UNIFIED_DIR = Path("data/normalized/unified")
 
 
 class AppState:
@@ -304,13 +307,28 @@ registry = DatasetRegistry()
 def register_default_datasets(
     target: DatasetRegistry | None = None,
     dataset_c_dir: Path = DATASET_C_DIR,
+    unified_dir: Path = UNIFIED_DIR,
 ) -> None:
-    """Register "baseline" always, and "dataset_c" only if its folder exists.
+    """Register "unified" (if on disk), "baseline" (always), and "dataset_c" (if on disk).
 
+    If "unified" is present, it is registered first and becomes the default active dataset.
     Datasets that are already registered are left untouched, so calling this twice
     (or after a test pre-populated the registry) never discards a loaded state.
     """
     reg = registry if target is None else target
+
+    if UNIFIED_ID not in reg:
+        if unified_dir.is_dir() and (unified_dir / "HR_Records.parquet").is_file():
+            reg.register(
+                AppState(
+                    dataset_id=UNIFIED_ID,
+                    name="Unified (All Datasets)",
+                    data_dir=unified_dir,
+                    ground_truth_dir=None,  # no ground-truth labels for Unified corpus
+                )
+            )
+        else:
+            logger.info("Unified folder '%s' not found.", unified_dir)
 
     if DEFAULT_DATASET_ID not in reg:
         reg.register(
@@ -344,15 +362,25 @@ async def lifespan(app: FastAPI):
     yield
 
 
+def get_default_active_dataset_id() -> str:
+    """Return the default active dataset: 'unified' if registered, else 'baseline'."""
+    if UNIFIED_ID in registry:
+        return UNIFIED_ID
+    return DEFAULT_DATASET_ID
+
+
 def get_dataset_state(
-    dataset: str = Query(DEFAULT_DATASET_ID, description="Dataset id to query (see GET /datasets)"),
+    dataset: str | None = Query(
+        None, description="Dataset id to query (see GET /datasets). Defaults to active dataset."
+    ),
 ) -> AppState:
     """Resolve the ``dataset`` query parameter to its AppState, or raise 404."""
-    state = registry.get(dataset)
+    target_id = dataset if dataset is not None else get_default_active_dataset_id()
+    state = registry.get(target_id)
     if state is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Dataset '{dataset}' not found",
+            detail=f"Dataset '{target_id}' not found",
         )
     return state
 

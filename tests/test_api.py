@@ -27,6 +27,7 @@ from accessatlas.api.main import (
     BASELINE_GT_DIR,
     DATASET_C_ID,
     DEFAULT_DATASET_ID,
+    UNIFIED_ID,
     AppState,
     DatasetRegistry,
     app,
@@ -301,14 +302,22 @@ def test_evaluation_available_requires_both_ground_truth_files(tmp_path: Path):
 def test_register_default_datasets_skips_missing_dataset_c(tmp_path: Path):
     """dataset_c is registered only if its folder exists."""
     reg = DatasetRegistry()
-    register_default_datasets(reg, dataset_c_dir=tmp_path / "does_not_exist")
+    register_default_datasets(
+        reg,
+        dataset_c_dir=tmp_path / "does_not_exist",
+        unified_dir=tmp_path / "no_unified",
+    )
     assert [s.dataset_id for s in reg.states()] == ["baseline"]
 
 
 def test_register_default_datasets_adds_dataset_c_when_folder_exists(tmp_path: Path):
     """When the folder exists, dataset_c is registered next to baseline."""
     reg = DatasetRegistry()
-    register_default_datasets(reg, dataset_c_dir=tmp_path)
+    register_default_datasets(
+        reg,
+        dataset_c_dir=tmp_path,
+        unified_dir=tmp_path / "no_unified",
+    )
     assert [s.dataset_id for s in reg.states()] == ["baseline", "dataset_c"]
 
     baseline = reg.get("baseline")
@@ -322,12 +331,39 @@ def test_register_default_datasets_adds_dataset_c_when_folder_exists(tmp_path: P
     assert dataset_c.ground_truth_dir is None
 
 
+def test_register_default_datasets_adds_unified_when_folder_exists(tmp_path: Path):
+    """When the folder exists with tables, unified is registered as default."""
+    unified_p = tmp_path / "unified"
+    unified_p.mkdir()
+    (unified_p / "HR_Records.parquet").touch()
+
+    reg = DatasetRegistry()
+    register_default_datasets(
+        reg,
+        dataset_c_dir=tmp_path / "no_c",
+        unified_dir=unified_p,
+    )
+    assert [s.dataset_id for s in reg.states()] == ["unified", "baseline"]
+    unified = reg.get("unified")
+    assert unified is not None
+    assert unified.data_dir == unified_p
+    assert unified.ground_truth_dir is None
+
+
 def test_register_default_datasets_is_idempotent(tmp_path: Path):
     """Registering twice keeps the existing (possibly loaded) states."""
     reg = DatasetRegistry()
-    register_default_datasets(reg, dataset_c_dir=tmp_path)
+    register_default_datasets(
+        reg,
+        dataset_c_dir=tmp_path,
+        unified_dir=tmp_path / "no_unified",
+    )
     first_baseline, first_c = reg.get("baseline"), reg.get("dataset_c")
-    register_default_datasets(reg, dataset_c_dir=tmp_path)
+    register_default_datasets(
+        reg,
+        dataset_c_dir=tmp_path,
+        unified_dir=tmp_path / "no_unified",
+    )
     assert reg.get("baseline") is first_baseline
     assert reg.get("dataset_c") is first_c
     assert len(reg.states()) == 2
@@ -518,3 +554,24 @@ def test_evaluation_unavailable_when_ground_truth_files_are_missing(
     assert data["available"] is False
     assert data["dataset"] == "no_gt"
     assert "No GT" in data["message"]
+
+
+def test_evaluation_unavailable_for_unified(client: TestClient, tmp_path: Path):
+    """Unified corpus has no ground-truth labels: returns HTTP 200 with available=false."""
+    registry.register(
+        AppState(
+            dataset_id=UNIFIED_ID,
+            name="Unified (All Datasets)",
+            data_dir=tmp_path,
+            ground_truth_dir=None,
+        )
+    )
+    response = client.get(f"/evaluation?dataset={UNIFIED_ID}&split=train")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["available"] is False
+    assert data["dataset"] == UNIFIED_ID
+    assert "ground-truth" in data["message"].lower()
+    assert data["scenarios"] == {}
+    assert data["traps"] == {}
+    assert data["findings_by_rule"] == {}

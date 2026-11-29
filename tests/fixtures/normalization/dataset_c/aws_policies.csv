@@ -1,2 +1,3 @@
 policy_name,tier,policy_type,document
-AdministratorAccess,0,AWS Managed,"{"" Statement\:\Allow *\}"
+AdministratorAccess,0,AWS Managed,"{"" Statement\:\Allow *\"}"
+ReadOnlyAccess,3,AWS Managed,"{"" Statement\:\Allow Read *\"}"
