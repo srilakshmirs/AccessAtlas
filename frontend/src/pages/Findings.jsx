@@ -1,24 +1,34 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { fetchFindings } from '../api';
+import { fetchFindings, fetchDatasetRules } from '../api';
 import { useDataset } from '../context/DatasetContext';
 import Loading from '../components/Loading';
 import ErrorBanner from '../components/ErrorBanner';
 import { SeverityBadge } from '../components/Badges';
 import FindingExplanation from '../components/FindingExplanation';
 
-const ALL_RULES = [
-  { value: '', label: 'All Rules' },
-  { value: 'behavioural_anomaly', label: 'Behavioural Anomaly (ML)' },
-  { value: 'unlinked_account_review', label: 'Unlinked Account Review' },
-  { value: 'orphaned_account', label: 'Orphaned Account' },
-  { value: 'dormant_admin', label: 'Dormant Admin' },
-  { value: 'shadow_admin_privilege', label: 'Shadow Admin Privilege' },
-  { value: 'nested_group_escalation', label: 'Nested Group Escalation' },
-  { value: 'cross_platform_admin', label: 'Privilege Concentration (Cross-Platform)' },
-  { value: 'token_hygiene_violation', label: 'Token Hygiene Violation' },
-  { value: 'admin_policy_drift', label: 'Admin Policy Drift' },
+// Fallback rule IDs when API is unavailable or still loading
+const FALLBACK_RULES = [
+  'offboarding_gap',
+  'orphan_account',
+  'dormant_admin',
+  'expired_exception_active',
+  'stale_token',
+  'nested_group_escalation',
+  'cross_platform_admin',
+  'orphaned_service_account',
+  'unlinked_account_review',
+  'behavioural_anomaly',
 ];
+
+function formatRuleLabel(ruleId) {
+  if (!ruleId) return 'All Rules';
+  if (ruleId === 'behavioural_anomaly') return 'Behavioural Anomaly (ML)';
+  return ruleId
+    .split('_')
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
 
 const SEVERITY_OPTIONS = [
   { value: '', label: 'All Severities' },
@@ -41,6 +51,7 @@ export default function Findings() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [findingsData, setFindingsData] = useState({ items: [], total: 0, page: 1, size: 25, pages: 1 });
+  const [availableRules, setAvailableRules] = useState([]);
 
   // Filters
   const [ruleFilter, setRuleFilter] = useState('');
@@ -51,6 +62,35 @@ export default function Findings() {
 
   // Selected finding for detailed modal
   const [selectedFinding, setSelectedFinding] = useState(null);
+
+  // Fetch unique rule IDs dynamically present in the active dataset
+  useEffect(() => {
+    let active = true;
+    fetchDatasetRules()
+      .then((rules) => {
+        if (active && rules.length > 0) {
+          setAvailableRules(rules);
+        }
+      })
+      .catch(() => {
+        // Fallback to static list on network or server error
+      });
+    return () => {
+      active = false;
+    };
+  }, [datasetId]);
+
+  // Dynamic rule options derived from actual rules present in active dataset
+  const ruleOptions = useMemo(() => {
+    const rules = availableRules.length > 0 ? availableRules : FALLBACK_RULES;
+    return [
+      { value: '', label: 'All Rules' },
+      ...rules.map((rule) => ({
+        value: rule,
+        label: formatRuleLabel(rule),
+      })),
+    ];
+  }, [availableRules]);
 
   const loadFindings = useCallback(async () => {
     // Only the latest request may update state (see Overview.jsx).
@@ -80,9 +120,10 @@ export default function Findings() {
     loadFindings();
   }, [loadFindings, datasetId]);
 
-  // A different dataset has different findings: go back to page 1 and close any open detail.
+  // A different dataset has different findings: go back to page 1, reset rule filter, and close any open detail.
   useEffect(() => {
     setPage(1);
+    setRuleFilter('');
     setSelectedFinding(null);
   }, [datasetId]);
 
@@ -125,7 +166,7 @@ export default function Findings() {
             value={ruleFilter}
             onChange={(e) => { setRuleFilter(e.target.value); setPage(1); }}
           >
-            {ALL_RULES.map((r) => (
+            {ruleOptions.map((r) => (
               <option key={r.value} value={r.value}>{r.label}</option>
             ))}
           </select>

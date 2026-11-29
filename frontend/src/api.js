@@ -94,6 +94,28 @@ export async function fetchFinding(id) {
   return apiGet(`/findings/${encodeURIComponent(id)}`);
 }
 
+/**
+ * Discover the unique rule_id values present in the active dataset's findings.
+ * Paginates through findings (in 500-item chunks) to collect distinct rule names.
+ */
+export async function fetchDatasetRules() {
+  const first = await fetchFindings({ size: 500, page: 1 });
+  const rules = new Set((first.items || []).map((f) => f.rule).filter(Boolean));
+  if ((first.pages || 1) > 1) {
+    const rest = [];
+    for (let p = 2; p <= first.pages; p += 1) {
+      rest.push(fetchFindings({ size: 500, page: p }));
+    }
+    const pages = await Promise.all(rest);
+    pages.forEach((pageRes) => {
+      (pageRes.items || []).forEach((f) => {
+        if (f.rule) rules.add(f.rule);
+      });
+    });
+  }
+  return Array.from(rules).sort();
+}
+
 export async function fetchEvaluation(split = 'train') {
   return apiGet('/evaluation', { split });
 }
