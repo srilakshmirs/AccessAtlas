@@ -16,9 +16,20 @@ class HealthResponse(BaseModel):
 
     status: str = "healthy"
     version: str = "0.1.0"
+    dataset: str = "baseline"
     identities_count: int = 0
     findings_count: int = 0
     snapshot_date: str = "2026-10-12"
+
+
+class DatasetInfo(BaseModel):
+    """Summary of one dataset the API can serve (see GET /datasets)."""
+
+    id: str
+    name: str
+    identities_count: int = 0
+    findings_count: int = 0
+    evaluation_available: bool = False
 
 
 class IdentityItem(BaseModel):
@@ -80,15 +91,22 @@ class TrapMetricItem(BaseModel):
 
 
 class EvaluationResponse(BaseModel):
-    """Evaluation summary response across scenarios and traps."""
+    """Evaluation summary response across scenarios and traps.
 
+    When the selected dataset has no ground-truth labels, ``available`` is False,
+    ``message`` explains why, and the metric fields are empty.
+    """
+
+    dataset: str = "baseline"
+    available: bool = True
+    message: str | None = None
     split: str
-    total_identities: int
-    total_findings: int
-    findings_by_rule: dict[str, int]
-    findings_by_severity: dict[str, int]
-    scenarios: dict[str, ScenarioMetricItem]
-    traps: dict[str, TrapMetricItem]
+    total_identities: int = 0
+    total_findings: int = 0
+    findings_by_rule: dict[str, int] = Field(default_factory=dict)
+    findings_by_severity: dict[str, int] = Field(default_factory=dict)
+    scenarios: dict[str, ScenarioMetricItem] = Field(default_factory=dict)
+    traps: dict[str, TrapMetricItem] = Field(default_factory=dict)
     ml_comparison: dict[str, Any] | None = None
 
 

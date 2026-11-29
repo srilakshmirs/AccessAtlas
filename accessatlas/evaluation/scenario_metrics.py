@@ -124,6 +124,18 @@ class SplitEvaluationReport:
             )
 
 
+def ground_truth_available(gt_dir: str | Path | None) -> bool:
+    """Return True if scenario ground-truth files exist in ``gt_dir``.
+
+    Lets callers outside accessatlas/evaluation/ ask "can this dataset be evaluated?"
+    without naming any GT_ sheet. ``None`` means the dataset has no ground truth.
+    """
+    if gt_dir is None:
+        return False
+    p = Path(gt_dir)
+    return (p / "GT_Labels.parquet").exists() and (p / "GT_IdentityLinks.parquet").exists()
+
+
 def load_gt_scenario_data(
     gt_dir: str | Path = "data/processed/gt",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:

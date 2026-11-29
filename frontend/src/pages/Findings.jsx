@@ -1,6 +1,7 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { fetchFindings } from '../api';
+import { useDataset } from '../context/DatasetContext';
 import Loading from '../components/Loading';
 import ErrorBanner from '../components/ErrorBanner';
 import { SeverityBadge } from '../components/Badges';
@@ -35,6 +36,8 @@ const PLATFORM_OPTIONS = [
 ];
 
 export default function Findings() {
+  const { datasetId } = useDataset();
+  const requestRef = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [findingsData, setFindingsData] = useState({ items: [], total: 0, page: 1, size: 25, pages: 1 });
@@ -50,6 +53,9 @@ export default function Findings() {
   const [selectedFinding, setSelectedFinding] = useState(null);
 
   const loadFindings = useCallback(async () => {
+    // Only the latest request may update state (see Overview.jsx).
+    const requestId = ++requestRef.current;
+    const isLatest = () => requestId === requestRef.current;
     try {
       setLoading(true);
       setError(null);
@@ -61,17 +67,24 @@ export default function Findings() {
         platform: platformFilter || undefined,
         identity_id: identityInput.trim() || undefined,
       });
-      setFindingsData(res);
+      if (isLatest()) setFindingsData(res);
     } catch (err) {
-      setError(err);
+      if (isLatest()) setError(err);
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
   }, [page, ruleFilter, severityFilter, platformFilter, identityInput]);
 
+  // Refetch on mount, on filter/page changes, and when the selected dataset changes.
   useEffect(() => {
     loadFindings();
-  }, [loadFindings]);
+  }, [loadFindings, datasetId]);
+
+  // A different dataset has different findings: go back to page 1 and close any open detail.
+  useEffect(() => {
+    setPage(1);
+    setSelectedFinding(null);
+  }, [datasetId]);
 
   const handleFilterSubmit = (e) => {
     e.preventDefault();

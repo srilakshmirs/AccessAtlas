@@ -6,13 +6,14 @@ import logging
 import math
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from accessatlas.api.schemas import (
+    DatasetInfo,
     EvaluationResponse,
     FindingExplainResponse,
     HealthResponse,
@@ -34,11 +35,32 @@ from accessatlas.utils import load_config
 
 logger = logging.getLogger(__name__)
 
+# Dataset ids exposed through the ``dataset`` query parameter.
+DEFAULT_DATASET_ID = "baseline"
+DATASET_C_ID = "dataset_c"
+
+# Baseline is read through the loader's default layout (data/processed/core, .../events).
+BASELINE_GT_DIR = Path("data/processed/gt")
+# Normalized Dataset C is a flat folder of <Table>.parquet files, loaded via fixture_dir.
+DATASET_C_DIR = Path("data/normalized/dataset_c")
+
 
 class AppState:
-    """Holds in-memory indexed models and findings loaded once at startup."""
+    """Holds the in-memory indexed models and findings of one dataset, loaded once at startup."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        dataset_id: str = DEFAULT_DATASET_ID,
+        name: str = "Baseline",
+        data_dir: Path | None = None,
+        ground_truth_dir: Path | None = None,
+    ) -> None:
+        self.dataset_id = dataset_id
+        self.name = name
+        # Folder of <Table>.parquet files; None means the loader's default processed layout.
+        self.data_dir = data_dir
+        # Folder of ground-truth label files; None means the dataset has no labels.
+        self.ground_truth_dir = ground_truth_dir
         self.config: dict[str, Any] = {}
         self.snapshot_date: str = "2026-10-12"
         self.resolved_df: pd.DataFrame = pd.DataFrame()
@@ -50,20 +72,35 @@ class AppState:
         self.identities_by_id: dict[str, dict[str, Any]] = {}
         self.is_loaded: bool = False
 
+    @property
+    def evaluation_available(self) -> bool:
+        """True when ground-truth label files exist for this dataset."""
+        from accessatlas.evaluation.scenario_metrics import ground_truth_available
+
+        return ground_truth_available(self.ground_truth_dir)
+
     def load(
         self,
         config: dict[str, Any] | None = None,
         fixture_dir: Path | None = None,
     ) -> None:
-        """Load data and compute identity resolutions, privilege graph, and findings."""
+        """Load data and compute identity resolutions, privilege graph, and findings.
+
+        ``fixture_dir`` overrides the dataset's own ``data_dir`` when given.
+        """
         if self.is_loaded:
             return
 
+        fixture_dir = fixture_dir if fixture_dir is not None else self.data_dir
         cfg = config or load_config()
         self.config = cfg
         self.snapshot_date = str(cfg.get("snapshot_date", "2026-10-12"))
 
-        logger.info("Initializing AccessAtlas API state (fixture_dir=%s)...", fixture_dir)
+        logger.info(
+            "Initializing AccessAtlas API state for dataset '%s' (fixture_dir=%s)...",
+            self.dataset_id,
+            fixture_dir,
+        )
 
         # 1. Load core tables
         hr = load_table("HR_Records", config=cfg, fixture_dir=fixture_dir)
@@ -214,26 +251,113 @@ class AppState:
 
         self.is_loaded = True
         logger.info(
-            "AccessAtlas API initialized: %d identities, %d findings",
+            "AccessAtlas API initialized dataset '%s': %d identities, %d findings",
+            self.dataset_id,
             len(self.identities_by_id),
             len(self.findings),
         )
 
 
-app_state = AppState()
+class DatasetRegistry:
+    """Maps dataset ids to their AppState. Replaces the former single global state."""
+
+    def __init__(self) -> None:
+        self._states: dict[str, AppState] = {}
+
+    def register(self, state: AppState) -> AppState:
+        """Add (or replace) the state served under ``state.dataset_id``."""
+        self._states[state.dataset_id] = state
+        return state
+
+    def get(self, dataset_id: str) -> AppState | None:
+        """Return the state for a dataset id, or None if it is not registered."""
+        return self._states.get(dataset_id)
+
+    def states(self) -> list[AppState]:
+        """All registered datasets, in registration order."""
+        return list(self._states.values())
+
+    def clear(self) -> None:
+        """Remove every registered dataset (used by tests)."""
+        self._states.clear()
+
+    def __contains__(self, dataset_id: object) -> bool:
+        return dataset_id in self._states
+
+    def load_all(self, config: dict[str, Any] | None = None) -> None:
+        """Load every registered dataset. One failing dataset never blocks the others."""
+        for state in self.states():
+            try:
+                state.load(config=config)
+            except Exception as exc:
+                logger.warning(
+                    "Could not auto-load dataset '%s' on startup (%s). "
+                    "State can be set via fixtures.",
+                    state.dataset_id,
+                    exc,
+                )
+
+
+registry = DatasetRegistry()
+
+
+def register_default_datasets(
+    target: DatasetRegistry | None = None,
+    dataset_c_dir: Path = DATASET_C_DIR,
+) -> None:
+    """Register "baseline" always, and "dataset_c" only if its folder exists.
+
+    Datasets that are already registered are left untouched, so calling this twice
+    (or after a test pre-populated the registry) never discards a loaded state.
+    """
+    reg = registry if target is None else target
+
+    if DEFAULT_DATASET_ID not in reg:
+        reg.register(
+            AppState(
+                dataset_id=DEFAULT_DATASET_ID,
+                name="Baseline",
+                data_dir=None,
+                ground_truth_dir=BASELINE_GT_DIR,
+            )
+        )
+
+    if DATASET_C_ID not in reg:
+        if dataset_c_dir.is_dir():
+            reg.register(
+                AppState(
+                    dataset_id=DATASET_C_ID,
+                    name="Dataset C (normalized)",
+                    data_dir=dataset_c_dir,
+                    ground_truth_dir=None,  # no ground-truth labels for Dataset C
+                )
+            )
+        else:
+            logger.info("Dataset C folder '%s' not found; serving baseline only.", dataset_c_dir)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Lifespan event handler: loads tables and rules once at startup."""
-    try:
-        app_state.load()
-    except Exception as exc:
-        logger.warning(
-            "Could not auto-load production tables on startup (%s). State can be set via fixtures.",
-            exc,
-        )
+    """Lifespan event handler: registers datasets, then loads tables and rules once."""
+    register_default_datasets()
+    registry.load_all()
     yield
+
+
+def get_dataset_state(
+    dataset: str = Query(DEFAULT_DATASET_ID, description="Dataset id to query (see GET /datasets)"),
+) -> AppState:
+    """Resolve the ``dataset`` query parameter to its AppState, or raise 404."""
+    state = registry.get(dataset)
+    if state is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Dataset '{dataset}' not found",
+        )
+    return state
+
+
+DatasetState = Annotated[AppState, Depends(get_dataset_state)]
 
 
 app = FastAPI(
@@ -260,19 +384,36 @@ app.add_middleware(
 
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])
-def get_health() -> HealthResponse:
-    """Return health status, software version, and loaded finding counts."""
+def get_health(state: DatasetState) -> HealthResponse:
+    """Return health status, software version, and loaded finding counts for a dataset."""
     return HealthResponse(
         status="healthy",
         version="0.1.0",
-        identities_count=len(app_state.identities_by_id),
-        findings_count=len(app_state.findings),
-        snapshot_date=app_state.snapshot_date,
+        dataset=state.dataset_id,
+        identities_count=len(state.identities_by_id),
+        findings_count=len(state.findings),
+        snapshot_date=state.snapshot_date,
     )
+
+
+@app.get("/datasets", response_model=list[DatasetInfo], tags=["System"])
+def list_datasets() -> list[DatasetInfo]:
+    """List the datasets the API can serve, with counts and ground-truth availability."""
+    return [
+        DatasetInfo(
+            id=state.dataset_id,
+            name=state.name,
+            identities_count=len(state.identities_by_id),
+            findings_count=len(state.findings),
+            evaluation_available=state.evaluation_available,
+        )
+        for state in registry.states()
+    ]
 
 
 @app.get("/identities", response_model=PaginatedResponse[IdentityItem], tags=["Identities"])
 def list_identities(
+    state: DatasetState,
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     size: int = Query(50, ge=1, le=500, description="Items per page"),
     kind: str | None = Query(None, description="Filter by identity kind ('human', 'service')"),
@@ -284,7 +425,7 @@ def list_identities(
     ),
 ) -> PaginatedResponse[IdentityItem]:
     """List resolved identities with optional tier and kind filters and pagination."""
-    items = list(app_state.identities_by_id.values())
+    items = list(state.identities_by_id.values())
 
     if kind is not None:
         items = [i for i in items if i["identity_kind"].lower() == kind.lower()]
@@ -315,7 +456,7 @@ def list_identities(
             ad_effective_tier=i["ad_effective_tier"],
             aws_effective_tier=i["aws_effective_tier"],
             okta_tier=i["okta_tier"],
-            findings_count=len(app_state.findings_by_identity.get(i["identity_id"], [])),
+            findings_count=len(state.findings_by_identity.get(i["identity_id"], [])),
         )
         for i in page_items
     ]
@@ -330,16 +471,16 @@ def list_identities(
 
 
 @app.get("/identities/{id}", response_model=IdentityDetail, tags=["Identities"])
-def get_identity(id: str) -> IdentityDetail:
+def get_identity(id: str, state: DatasetState) -> IdentityDetail:
     """Retrieve detailed identity attributes, platform account links, and security findings."""
-    identity = app_state.identities_by_id.get(id)
+    identity = state.identities_by_id.get(id)
     if not identity:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Identity '{id}' not found",
         )
 
-    findings = app_state.findings_by_identity.get(id, [])
+    findings = state.findings_by_identity.get(id, [])
 
     return IdentityDetail(
         identity_id=identity["identity_id"],
@@ -360,6 +501,7 @@ def get_identity(id: str) -> IdentityDetail:
 
 @app.get("/findings", response_model=PaginatedResponse[Finding], tags=["Findings"])
 def list_findings(
+    state: DatasetState,
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     size: int = Query(50, ge=1, le=500, description="Items per page"),
     rule: str | None = Query(None, description="Filter by detection rule"),
@@ -372,7 +514,7 @@ def list_findings(
     identity_id: str | None = Query(None, description="Filter by identity identifier"),
 ) -> PaginatedResponse[Finding]:
     """List explained security findings with multi-dimensional filtering and pagination."""
-    findings = app_state.findings
+    findings = state.findings
 
     if rule:
         findings = [f for f in findings if f.rule.lower() == rule.lower()]
@@ -402,9 +544,9 @@ def list_findings(
 
 
 @app.get("/findings/{id}", response_model=Finding, tags=["Findings"])
-def get_finding(id: str) -> Finding:
+def get_finding(id: str, state: DatasetState) -> Finding:
     """Retrieve a single finding with full evidence, privilege path, and remediation advice."""
-    finding = app_state.findings_by_id.get(id)
+    finding = state.findings_by_id.get(id)
     if not finding:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -418,25 +560,26 @@ def get_finding(id: str) -> Finding:
     response_model=FindingExplainResponse,
     tags=["Findings"],
 )
-def explain_finding_endpoint(id: str) -> FindingExplainResponse:
+def explain_finding_endpoint(id: str, state: DatasetState) -> FindingExplainResponse:
     """Generate or retrieve a plain-English explanation for an existing finding using Ollama.
 
-    Returns HTTP 404 if the finding is unknown.
+    Returns HTTP 404 if the dataset or the finding is unknown.
     Returns HTTP 200 with available=false if Ollama is offline, unreachable, or times out.
     """
-    finding = app_state.findings_by_id.get(id)
+    finding = state.findings_by_id.get(id)
     if not finding:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Finding '{id}' not found",
         )
 
-    res = explain_finding(finding, config=app_state.config)
+    res = explain_finding(finding, config=state.config, cache_scope=state.dataset_id)
     return FindingExplainResponse(**res)
 
 
 @app.get("/evaluation", response_model=EvaluationResponse, tags=["Evaluation"])
 def get_evaluation(
+    state: DatasetState,
     split: str = Query(
         "train", description="Dataset split to evaluate ('train', 'test', 'holdout')"
     ),
@@ -444,11 +587,27 @@ def get_evaluation(
     """Compute and return scenario-level evaluation metrics.
 
     Calls evaluation functions in accessatlas.evaluation strictly without loading GT sheets directly.
+
+    Datasets without ground-truth labels (e.g. dataset_c) return HTTP 200 with
+    available=false and an explanatory message instead of an error.
     """
     if split not in ("train", "test", "holdout"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid split '{split}'. Choices: 'train', 'test', 'holdout'",
+        )
+
+    if not state.evaluation_available:
+        return EvaluationResponse(
+            dataset=state.dataset_id,
+            available=False,
+            message=(
+                f"Ground-truth evaluation is not available for dataset '{state.name}': "
+                "it has no ground-truth labels to score findings against."
+            ),
+            split=split,
+            total_identities=len(state.identities_by_id),
+            total_findings=len(state.findings),
         )
 
     # Call isolated evaluation function
@@ -458,14 +617,14 @@ def get_evaluation(
     )
 
     try:
-        gt_labels, gt_links = load_gt_scenario_data()
+        gt_labels, gt_links = load_gt_scenario_data(state.ground_truth_dir)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Ground truth evaluation data unavailable: {exc}",
         )
 
-    report = evaluate_scenario_findings(app_state.findings, gt_labels, gt_links, split=split)
+    report = evaluate_scenario_findings(state.findings, gt_labels, gt_links, split=split)
 
     scenario_items = {
         k: ScenarioMetricItem(
@@ -499,7 +658,7 @@ def get_evaluation(
     try:
         from accessatlas.evaluation.ml_metrics import evaluate_ml_pipeline
 
-        ml_report = evaluate_ml_pipeline(split=split, config=app_state.config)
+        ml_report = evaluate_ml_pipeline(split=split, config=state.config)
         ml_comp_dict = {
             "ml_alerts_after_suppression": ml_report.ml_alerts_after_suppression,
             "ml_real_anomalies_flagged": ml_report.ml_real_anomalies_flagged,
@@ -555,6 +714,7 @@ def get_evaluation(
         logger.warning("Could not compute ML comparison metrics for %s: %s", split, ml_err)
 
     return EvaluationResponse(
+        dataset=state.dataset_id,
         split=report.split,
         total_identities=report.total_identities,
         total_findings=report.total_findings,

@@ -1,9 +1,10 @@
-import { Fragment, useEffect, useState, useMemo, useCallback } from 'react';
+import { Fragment, useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { ReactFlow, Background, Controls } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { fetchIdentity } from '../api';
 import { useTheme } from '../context/ThemeContext';
+import { useDataset } from '../context/DatasetContext';
 import Loading from '../components/Loading';
 import ErrorBanner from '../components/ErrorBanner';
 import { SeverityBadge, TierBadge } from '../components/Badges';
@@ -12,29 +13,43 @@ import FindingExplanation from '../components/FindingExplanation';
 export default function IdentityDetail() {
   const { id } = useParams();
   const { theme } = useTheme();
+  const { datasetId } = useDataset();
+  const requestRef = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [identity, setIdentity] = useState(null);
   const [selectedFinding, setSelectedFinding] = useState(null);
 
   const loadIdentity = useCallback(async () => {
+    // Only the latest request may update state (see Overview.jsx).
+    const requestId = ++requestRef.current;
+    const isLatest = () => requestId === requestRef.current;
     try {
       setLoading(true);
       setError(null);
       const data = await fetchIdentity(id);
-      setIdentity(data);
+      if (isLatest()) setIdentity(data);
     } catch (err) {
-      setError(err);
+      if (isLatest()) {
+        setIdentity(null);
+        setError(err);
+      }
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
   }, [id]);
 
+  // Refetch when the identity id or the selected dataset changes.
   useEffect(() => {
     if (id) {
       loadIdentity();
     }
-  }, [id, loadIdentity]);
+  }, [id, loadIdentity, datasetId]);
+
+  // Findings belong to a dataset: close any open detail when it changes.
+  useEffect(() => {
+    setSelectedFinding(null);
+  }, [datasetId]);
 
   // Construct React Flow graph from overall_grant_path
   const { nodes, edges, textSteps } = useMemo(() => {

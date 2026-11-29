@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   BarChart,
@@ -14,6 +14,7 @@ import {
 } from 'recharts';
 import { fetchHealth, fetchFindings } from '../api';
 import { useTheme } from '../context/ThemeContext';
+import { useDataset } from '../context/DatasetContext';
 import Loading from '../components/Loading';
 import ErrorBanner from '../components/ErrorBanner';
 import { SeverityBadge } from '../components/Badges';
@@ -27,31 +28,49 @@ const SEVERITY_COLORS = {
 
 export default function Overview() {
   const { theme } = useTheme();
+  const { datasetId } = useDataset();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [health, setHealth] = useState(null);
   const [findings, setFindings] = useState([]);
+  const requestRef = useRef(0);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
+    // Only the latest request may update state, so a slow response for the previous
+    // dataset can never overwrite the one now selected.
+    const requestId = ++requestRef.current;
+    const isLatest = () => requestId === requestRef.current;
     try {
       setLoading(true);
       setError(null);
-      const [hRes, fRes] = await Promise.all([
-        fetchHealth(),
-        fetchFindings({ size: 500 }),
-      ]);
-      setHealth(hRes);
-      setFindings(fRes.items || []);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  };
 
+      // The API caps a page at 500 items, so read every page; the charts must
+      // reflect all findings, not just the first 500.
+      const loadAllFindings = async () => {
+        const first = await fetchFindings({ size: 500, page: 1 });
+        const rest = [];
+        for (let p = 2; p <= (first.pages || 1); p += 1) {
+          rest.push(fetchFindings({ size: 500, page: p }));
+        }
+        const more = await Promise.all(rest);
+        return [first, ...more].flatMap((r) => r.items || []);
+      };
+
+      const [hRes, allFindings] = await Promise.all([fetchHealth(), loadAllFindings()]);
+      if (!isLatest()) return;
+      setHealth(hRes);
+      setFindings(allFindings);
+    } catch (err) {
+      if (isLatest()) setError(err);
+    } finally {
+      if (isLatest()) setLoading(false);
+    }
+  }, []);
+
+  // Refetch on mount and whenever the selected dataset changes.
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData, datasetId]);
 
   if (loading) {
     return <Loading message="Loading AccessAtlas Overview..." />;
@@ -87,11 +106,14 @@ export default function Overview() {
     });
   });
 
-  const severityPieData = Object.entries(severityCounts).map(([name, value]) => ({
-    name: name.toUpperCase(),
-    key: name,
-    value,
-  }));
+  // Zero-value slices are dropped so their labels do not pile up on top of each other.
+  const severityPieData = Object.entries(severityCounts)
+    .filter(([, value]) => value > 0)
+    .map(([name, value]) => ({
+      name: name.toUpperCase(),
+      key: name,
+      value,
+    }));
 
   const ruleBarData = Object.entries(ruleCounts)
     .map(([rule, count]) => ({

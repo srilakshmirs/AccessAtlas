@@ -1,8 +1,13 @@
 import { NavLink } from 'react-router-dom';
 import { useTheme } from '../context/ThemeContext';
+import { useDataset } from '../context/DatasetContext';
 
 export default function Navbar() {
   const { theme, toggleTheme } = useTheme();
+  const { datasetId, datasets, datasetsLoading, setDatasetId } = useDataset();
+
+  // Until /datasets answers (or if it fails), show just the current selection.
+  const options = datasets.length > 0 ? datasets : [{ id: datasetId, name: datasetId }];
 
   return (
     <header className="navbar">
@@ -41,6 +46,20 @@ export default function Navbar() {
               </li>
             </ul>
           </nav>
+          <select
+            className="filter-select dataset-select"
+            aria-label="Dataset"
+            title="Switch the dataset shown on every page"
+            value={datasetId}
+            disabled={datasetsLoading || options.length < 2}
+            onChange={(e) => setDatasetId(e.target.value)}
+          >
+            {options.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             className="theme-toggle-btn"

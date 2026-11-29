@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from accessatlas.api.main import app, app_state
+from accessatlas.api.main import AppState, app, registry
 from accessatlas.llm.explain import build_prompt, clear_cache, explain_finding
 from accessatlas.rules.models import Finding
 from accessatlas.utils import load_config
@@ -32,12 +32,20 @@ def _reset_llm_cache():
 
 
 @pytest.fixture(scope="module")
-def api_client() -> TestClient:
-    """Initialize app_state with fixtures and return test client."""
+def baseline_state() -> AppState:
+    """Load a baseline AppState from the fixtures."""
     cfg = load_config()
     cfg["paths"]["fixtures"] = str(FIXTURES_DIR)
-    app_state.is_loaded = False
-    app_state.load(config=cfg, fixture_dir=FIXTURES_DIR)
+    state = AppState(dataset_id="baseline", name="Baseline", data_dir=FIXTURES_DIR)
+    state.load(config=cfg)
+    return state
+
+
+@pytest.fixture
+def api_client(baseline_state: AppState) -> TestClient:
+    """Register the fixture-backed baseline dataset and return a test client."""
+    registry.clear()
+    registry.register(baseline_state)
     return TestClient(app)
 
 
@@ -194,11 +202,11 @@ def test_api_explain_unknown_finding_returns_404(api_client: TestClient):
     assert "not found" in resp.json()["detail"].lower()
 
 
-def test_api_explain_success(api_client: TestClient):
+def test_api_explain_success(api_client: TestClient, baseline_state: AppState):
     """POST /findings/{id}/explain returns 200 with available=True when Ollama responds."""
     # Pick a valid finding from loaded app state
-    assert len(app_state.findings) > 0
-    valid_id = app_state.findings[0].finding_id
+    assert len(baseline_state.findings) > 0
+    valid_id = baseline_state.findings[0].finding_id
 
     mock_resp = MagicMock()
     mock_resp.__enter__.return_value = mock_resp
@@ -218,10 +226,12 @@ def test_api_explain_success(api_client: TestClient):
         assert data["explanation"] == "Plain English summary from Ollama."
 
 
-def test_api_explain_ollama_offline_returns_200_available_false(api_client: TestClient):
+def test_api_explain_ollama_offline_returns_200_available_false(
+    api_client: TestClient, baseline_state: AppState
+):
     """POST /findings/{id}/explain returns 200 with available=False when Ollama is offline."""
-    assert len(app_state.findings) > 0
-    valid_id = app_state.findings[0].finding_id
+    assert len(baseline_state.findings) > 0
+    valid_id = baseline_state.findings[0].finding_id
 
     with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("Connection refused")):
         resp = api_client.post(f"/findings/{valid_id}/explain")

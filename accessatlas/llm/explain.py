@@ -27,13 +27,18 @@ from accessatlas.utils import load_config
 
 logger = logging.getLogger(__name__)
 
-# In-memory explanation cache keyed by finding_id
+# In-memory explanation cache keyed by finding_id (prefixed with the cache scope, if any)
 _EXPLANATION_CACHE: dict[str, dict[str, Any]] = {}
 
 
 def clear_cache() -> None:
     """Clear the in-memory explanation cache. Useful for tests."""
     _EXPLANATION_CACHE.clear()
+
+
+def _cache_key(finding_id: str, cache_scope: str) -> str:
+    """Return the cache key for a finding, namespaced by scope when one is given."""
+    return f"{cache_scope}:{finding_id}" if cache_scope else finding_id
 
 
 def build_prompt(finding: Finding, max_evidence_chars: int = 1200) -> str:
@@ -98,6 +103,7 @@ def build_prompt(finding: Finding, max_evidence_chars: int = 1200) -> str:
 def explain_finding(
     finding: Finding,
     config: dict[str, Any] | None = None,
+    cache_scope: str = "",
 ) -> dict[str, Any]:
     """Generate or retrieve an explanation for a finding using local Ollama.
 
@@ -107,6 +113,9 @@ def explain_finding(
         The existing finding to explain.
     config : dict[str, Any] | None, optional
         Application configuration. If None, loaded via load_config().
+    cache_scope : str, optional
+        Namespace for the in-memory cache. The API passes the dataset id so two
+        datasets that happen to share a finding_id never share an explanation.
 
     Returns
     -------
@@ -118,8 +127,9 @@ def explain_finding(
         - generated_by: "ollama"
         - available: bool
     """
-    if finding.finding_id in _EXPLANATION_CACHE:
-        return _EXPLANATION_CACHE[finding.finding_id]
+    cache_key = _cache_key(finding.finding_id, cache_scope)
+    if cache_key in _EXPLANATION_CACHE:
+        return _EXPLANATION_CACHE[cache_key]
 
     cfg = config or load_config()
     llm_cfg = cfg.get("llm", {})
@@ -187,7 +197,7 @@ def explain_finding(
                 "generated_by": "ollama",
                 "available": True,
             }
-            _EXPLANATION_CACHE[finding.finding_id] = result
+            _EXPLANATION_CACHE[cache_key] = result
             return result
 
     except (

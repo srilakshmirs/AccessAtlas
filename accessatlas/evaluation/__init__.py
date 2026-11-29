@@ -30,6 +30,7 @@ from accessatlas.evaluation.scenario_metrics import (
     SplitEvaluationReport,
     TrapMetrics,
     evaluate_scenario_findings,
+    ground_truth_available,
     load_gt_scenario_data,
     run_full_scenario_evaluation,
 )
@@ -51,6 +52,7 @@ __all__ = [
     "evaluate_privilege_resolution",
     "evaluate_resolution_for_split",
     "evaluate_scenario_findings",
+    "ground_truth_available",
     "load_gt_identity_data",
     "load_gt_privilege_data",
     "load_gt_scenario_data",

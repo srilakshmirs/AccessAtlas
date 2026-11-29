@@ -1,5 +1,6 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { fetchEvaluation } from '../api';
+import { useDataset } from '../context/DatasetContext';
 import Loading from '../components/Loading';
 import ErrorBanner from '../components/ErrorBanner';
 
@@ -10,27 +11,40 @@ const SPLITS = [
 ];
 
 export default function Evaluation() {
+  const { datasetId, datasets } = useDataset();
+  const requestRef = useRef(0);
   const [activeSplit, setActiveSplit] = useState('train');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [evalData, setEvalData] = useState(null);
 
   const loadEval = useCallback(async () => {
+    // Only the latest request may update state (see Overview.jsx).
+    const requestId = ++requestRef.current;
+    const isLatest = () => requestId === requestRef.current;
     try {
       setLoading(true);
       setError(null);
       const data = await fetchEvaluation(activeSplit);
-      setEvalData(data);
+      if (isLatest()) setEvalData(data);
     } catch (err) {
-      setError(err);
+      if (isLatest()) {
+        setEvalData(null);
+        setError(err);
+      }
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
   }, [activeSplit]);
 
+  // Refetch on mount, on split changes, and when the selected dataset changes.
   useEffect(() => {
     loadEval();
-  }, [loadEval]);
+  }, [loadEval, datasetId]);
+
+  // The API answers 200 with available=false for datasets that have no ground-truth labels.
+  const unavailable = !loading && evalData?.available === false;
+  const datasetName = datasets.find((d) => d.id === datasetId)?.name || datasetId;
 
   const scenariosList = evalData?.scenarios ? Object.values(evalData.scenarios) : [];
   const trapsList = evalData?.traps ? Object.values(evalData.traps) : [];
@@ -52,23 +66,25 @@ export default function Evaluation() {
         <strong>Scope Notice:</strong> Evaluation metrics are calculated exclusively on the selected split&apos;s ground-truth identities, whereas the Overview and Findings pages display the full system snapshot across all splits.
       </div>
 
-      {/* Split Selector Tabs */}
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem' }}>
-        {SPLITS.map((split) => {
-          const isActive = activeSplit === split.id;
-          return (
-            <button
-              key={split.id}
-              type="button"
-              className={`btn ${isActive ? 'btn-primary' : 'btn-secondary'}`}
-              style={{ padding: '0.6rem 1.25rem', fontSize: '0.9rem' }}
-              onClick={() => setActiveSplit(split.id)}
-            >
-              {split.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* Split Selector Tabs (splits only exist where ground-truth labels do) */}
+      {!unavailable && (
+        <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem' }}>
+          {SPLITS.map((split) => {
+            const isActive = activeSplit === split.id;
+            return (
+              <button
+                key={split.id}
+                type="button"
+                className={`btn ${isActive ? 'btn-primary' : 'btn-secondary'}`}
+                style={{ padding: '0.6rem 1.25rem', fontSize: '0.9rem' }}
+                onClick={() => setActiveSplit(split.id)}
+              >
+                {split.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {error && (
         <ErrorBanner
@@ -80,6 +96,26 @@ export default function Evaluation() {
 
       {loading ? (
         <Loading message={`Computing evaluation metrics for ${activeSplit} split...`} />
+      ) : unavailable ? (
+        <div className="card" role="status">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Evaluation not available for this dataset</h2>
+              <p className="card-subtitle">Dataset: {datasetName}</p>
+            </div>
+            <span className="badge badge-platform">No ground truth</span>
+          </div>
+          <div style={{ padding: '0 1.25rem 1.25rem', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
+            <p>
+              {evalData.message ||
+                'This dataset has no ground-truth labels, so findings cannot be scored against known scenarios.'}
+            </p>
+            <p style={{ marginTop: '0.5rem', color: 'var(--text-muted)' }}>
+              Its identities and findings are still available on the Overview and Findings pages. Switch
+              to a dataset with ground truth (for example Baseline) to see scenario and trap metrics.
+            </p>
+          </div>
+        </div>
       ) : evalData ? (
         <div>
           {/* Top Summary Stats */}

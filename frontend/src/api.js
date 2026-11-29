@@ -1,11 +1,41 @@
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
 
+export const DEFAULT_DATASET = 'baseline';
+const DATASET_STORAGE_KEY = 'accessatlas-dataset';
+
+function readStoredDataset() {
+  try {
+    return localStorage.getItem(DATASET_STORAGE_KEY) || DEFAULT_DATASET;
+  } catch {
+    return DEFAULT_DATASET;
+  }
+}
+
+// The dataset every request below is scoped to. DatasetContext updates it (before React
+// re-renders) so pages that refetch on a dataset change always read the new value.
+let activeDataset = readStoredDataset();
+
+export function getActiveDataset() {
+  return activeDataset;
+}
+
+export function setActiveDataset(id) {
+  activeDataset = id || DEFAULT_DATASET;
+  try {
+    localStorage.setItem(DATASET_STORAGE_KEY, activeDataset);
+  } catch {
+    // Ignore storage errors (private mode, blocked storage)
+  }
+}
+
 /**
  * Helper to perform HTTP GET requests with unified error handling.
+ * Adds ?dataset=<id> unless `scoped` is false (used by GET /datasets).
  */
-async function apiGet(endpoint, params = {}) {
+async function apiGet(endpoint, params = {}, { scoped = true } = {}) {
   const url = new URL(`${API_BASE}${endpoint}`);
-  Object.entries(params).forEach(([key, val]) => {
+  const allParams = scoped ? { ...params, dataset: activeDataset } : params;
+  Object.entries(allParams).forEach(([key, val]) => {
     if (val !== undefined && val !== null && val !== '') {
       url.searchParams.append(key, val);
     }
@@ -40,6 +70,10 @@ async function apiGet(endpoint, params = {}) {
   }
 }
 
+export async function fetchDatasets() {
+  return apiGet('/datasets', {}, { scoped: false });
+}
+
 export async function fetchHealth() {
   return apiGet('/health');
 }
@@ -65,7 +99,7 @@ export async function fetchEvaluation(split = 'train') {
 }
 
 async function apiPost(endpoint, body = {}) {
-  const url = `${API_BASE}${endpoint}`;
+  const url = `${API_BASE}${endpoint}?dataset=${encodeURIComponent(activeDataset)}`;
   try {
     const res = await fetch(url, {
       method: 'POST',

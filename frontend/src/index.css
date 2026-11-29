@@ -266,6 +266,17 @@ button {
   background-color: var(--bg-hover);
 }
 
+.dataset-select {
+  max-width: 220px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dataset-select:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+
 /* Callout Note */
 .callout-note {
   background-color: var(--bg-subtle);
